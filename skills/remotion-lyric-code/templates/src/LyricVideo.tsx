@@ -137,170 +137,202 @@ function renderSlicedTokens(
   return nodes;
 }
 
+export function computeCamPath(durationInFrames: number) {
+  const out: {
+    zoom: number;
+    x: number;
+    y: number;
+    rx: number;
+    ry: number;
+    rz: number;
+  }[] = [];
+  const topOffset = 82;
+
+  // Measure the full trimmed span of a word chunk (handles multi-token Python chunks & indentation)
+  const getWordSpan = (charOffset: number, wordText: string) => {
+    const trimmed = wordText.trim();
+    if (trimmed.length > 0) {
+      const lead = wordText.indexOf(trimmed);
+      const ls = charOffset + lead;
+      const le = ls + trimmed.length;
+      return {
+        cx: CODE_LEFT_PAD + ((ls + le) / 2) * CHAR_WIDTH,
+        width: trimmed.length * CHAR_WIDTH,
+      };
+    }
+    return {
+      cx: CODE_LEFT_PAD + (charOffset + wordText.length / 2) * CHAR_WIDTH,
+      width: wordText.length * CHAR_WIDTH,
+    };
+  };
+
+  const getLineTarget = (ln: LyricLine, fr: number) => {
+    let off = 0;
+    const first = getWordSpan(0, ln.words[0].text);
+    let prevCx = first.cx;
+    let tx = first.cx;
+    let activeTxt = ln.words[0].text;
+    let activeW = first.width;
+    let wProg = 0;
+    for (let wi = 0; wi < ln.words.length; wi++) {
+      const w = ln.words[wi];
+      const span = getWordSpan(off, w.text);
+      if (fr >= w.endFrame) {
+        tx = span.cx;
+        prevCx = span.cx;
+        activeTxt = w.text;
+        activeW = span.width;
+        wProg = wi / Math.max(1, ln.words.length - 1);
+      } else if (fr >= w.startFrame) {
+        // Phase-compensated causal ease: reach word center in first 45% of word duration
+        const dur = Math.max(1, w.endFrame - w.startFrame);
+        const p = Math.min(1, (fr - w.startFrame) / Math.max(1, dur * 0.45));
+        const smoothP = p * p * (3 - 2 * p);
+        if (!w.text.trim().startsWith(", () =>")) {
+          tx = prevCx + smoothP * (span.cx - prevCx);
+          activeTxt = w.text;
+          activeW = span.width;
+        }
+        wProg = wi / Math.max(1, ln.words.length - 1);
+        break;
+      } else {
+        break;
+      }
+      off += w.text.length;
+    }
+    return { tx, activeTxt, activeW, wProg };
+  };
+
+  const initSpan = getWordSpan(0, LYRIC_LINES[0].words[0].text);
+  let sx1 = initSpan.cx, sx2 = initSpan.cx;
+  let sy1 = topOffset, sy2 = topOffset;
+  let sz1 = 3.55, sz2 = 3.55;
+  let rx1 = 4.5, rx2 = 4.5;
+  let ry1 = 7.5, ry2 = 7.5;
+  let rz1 = -2.0, rz2 = -2.0;
+
+  for (let f = 0; f < durationInFrames; f++) {
+    let lIdx = 0;
+    for (let i = 0; i < LYRIC_LINES.length; i++) {
+      if (f >= LYRIC_LINES[i].startFrame) {
+        lIdx = i;
+      }
+    }
+
+    const line = LYRIC_LINES[lIdx];
+    const cur = getLineTarget(line, f);
+    let tgtX = cur.tx;
+    let tgtY = topOffset + lIdx * LINE_HEIGHT;
+    let activeWordText = cur.activeTxt;
+    let activeWordWidth = cur.activeW;
+    let wordProgress = cur.wProg;
+    let inTransition = false;
+
+    // Line-return bridge: hold last word until line.endFrame - 2, then whip-pan smoothly to next line
+    if (lIdx > 0 && f < line.startFrame + 8) {
+      inTransition = true;
+      const prevLine = LYRIC_LINES[lIdx - 1];
+      const prevLast = getLineTarget(prevLine, prevLine.endFrame);
+      const prevY = topOffset + (lIdx - 1) * LINE_HEIGHT;
+      const transStart = prevLine.endFrame - 2;
+      const transEnd = line.startFrame + 8;
+      const tp = Math.max(0, Math.min(1, (f - transStart) / Math.max(1, transEnd - transStart)));
+      const smoothTp = tp * tp * (3 - 2 * tp);
+      const curFirst = getWordSpan(0, line.words[0].text);
+      tgtX = prevLast.tx + smoothTp * (curFirst.cx - prevLast.tx);
+      tgtY = prevY + smoothTp * (tgtY - prevY);
+      activeWordWidth = Math.max(prevLast.activeW, curFirst.width);
+    } else if (lIdx < LYRIC_LINES.length - 1) {
+      const nextLine = LYRIC_LINES[lIdx + 1];
+      const transStart = line.endFrame - 2;
+      const transEnd = nextLine.startFrame + 8;
+      if (f >= transStart && f < transEnd) {
+        inTransition = true;
+        const tp = Math.max(0, Math.min(1, (f - transStart) / Math.max(1, transEnd - transStart)));
+        const smoothTp = tp * tp * (3 - 2 * tp);
+        const nextFirst = getWordSpan(0, nextLine.words[0].text);
+        const nextY = topOffset + (lIdx + 1) * LINE_HEIGHT;
+        tgtX = cur.tx + smoothTp * (nextFirst.cx - cur.tx);
+        tgtY = tgtY + smoothTp * (nextY - tgtY);
+        activeWordWidth = Math.max(cur.activeW, nextFirst.width);
+      }
+    }
+
+    const isDrop =
+      f >= SONG_META.dropStartFrame && f <= SONG_META.dropEndFrame;
+    const isOutro = f >= SONG_META.outroStartFrame;
+
+    // Auto-fit zoom ceiling: guarantees every word + caret + 3D tilt margin stays 100% inside 1080px
+    const maxFitZoom = 1080 / Math.max(270, activeWordWidth + 165);
+    const desiredZoom = activeWordText.includes(SONG_META.highlightWord)
+      ? 4.05
+      : 3.55 + Math.sin(wordProgress * Math.PI * 0.85) * 0.25;
+    let tgtZ = Math.min(desiredZoom, maxFitZoom);
+    if (inTransition) {
+      tgtZ = Math.min(tgtZ, 2.55);
+    } else if (isOutro) {
+      tgtZ = Math.min(tgtZ, 3.45);
+    }
+
+    const distX = Math.abs(tgtX - sx2);
+    const alphaPos = inTransition
+      ? 0.32
+      : distX > 180
+      ? 0.3
+      : isDrop
+      ? 0.26
+      : 0.24;
+    const alphaY = inTransition ? 0.22 : 0.16;
+    const alphaZoom = inTransition ? 0.18 : 0.14;
+    const alphaRot = isDrop ? 0.12 : 0.08;
+
+    const prevX = sx2;
+    sx1 = sx1 + alphaPos * (tgtX - sx1);
+    sx2 = sx2 + alphaPos * (sx1 - sx2);
+
+    sy1 = sy1 + alphaY * (tgtY - sy1);
+    sy2 = sy2 + alphaY * (sy1 - sy2);
+
+    sz1 = sz1 + alphaZoom * (tgtZ - sz1);
+    sz2 = sz2 + alphaZoom * (sz1 - sz2);
+
+    const vx = sx2 - prevX;
+
+    const normX = (sx2 - 420) / 360;
+    const normY = (sy2 - 250) / 180;
+    const targetRy =
+      -normX * 7.5 -
+      Math.max(-8.0, Math.min(8.0, vx * 0.85)) +
+      Math.sin(f * 0.016) * 2.2;
+    const targetRx = -normY * 5.8 + Math.cos(f * 0.013) * 2.0;
+    const targetRz =
+      Math.max(-3.5, Math.min(3.5, vx * 0.35)) +
+      Math.sin(f * 0.011) * 1.4;
+
+    rx1 = rx1 + alphaRot * (targetRx - rx1);
+    rx2 = rx2 + alphaRot * (rx1 - rx2);
+
+    ry1 = ry1 + alphaRot * (targetRy - ry1);
+    ry2 = ry2 + alphaRot * (ry1 - ry2);
+
+    rz1 = rz1 + alphaRot * (targetRz - rz1);
+    rz2 = rz2 + alphaRot * (rz1 - rz2);
+
+    out.push({ zoom: sz2, x: sx2, y: sy2, rx: rx2, ry: ry2, rz: rz2 });
+  }
+
+  return out;
+}
+
 export const LyricVideo: React.FC = () => {
   const frame = useCurrentFrame();
   const { durationInFrames } = useVideoConfig();
 
   // 2-stage (C1-smooth) causal exponential smoothing camera trajectory
-  const camPath = useMemo(() => {
-    const out: {
-      zoom: number;
-      x: number;
-      y: number;
-      rx: number;
-      ry: number;
-      rz: number;
-    }[] = [];
-    const topOffset = 82;
-
-    const getWordCenterX = (charOffset: number, wordText: string) => {
-      const m = wordText.match(/[A-Za-z0-9'"]+/);
-      if (m && m.index !== undefined) {
-        const ls = charOffset + m.index;
-        const le = ls + m[0].length;
-        return CODE_LEFT_PAD + ((ls + le) / 2) * CHAR_WIDTH;
-      }
-      return CODE_LEFT_PAD + (charOffset + wordText.length / 2) * CHAR_WIDTH;
-    };
-
-    const initX = getWordCenterX(0, LYRIC_LINES[0].words[0].text);
-    let sx1 = initX, sx2 = initX;
-    let sy1 = topOffset, sy2 = topOffset;
-    let sz1 = 3.75, sz2 = 3.75;
-    let rx1 = 4.5, rx2 = 4.5;
-    let ry1 = 7.5, ry2 = 7.5;
-    let rz1 = -2.0, rz2 = -2.0;
-
-    for (let f = 0; f < durationInFrames; f++) {
-      let lIdx = 0;
-      for (let i = 0; i < LYRIC_LINES.length; i++) {
-        if (f >= LYRIC_LINES[i].startFrame) {
-          lIdx = i;
-        }
-      }
-
-      const line = LYRIC_LINES[lIdx];
-
-      const getLineTargetX = (ln: LyricLine, fr: number) => {
-        let off = 0;
-        let prevWCx = getWordCenterX(0, ln.words[0].text);
-        let tx = prevWCx;
-        let activeTxt = ln.words[0].text;
-        let wProg = 0;
-        for (let wi = 0; wi < ln.words.length; wi++) {
-          const w = ln.words[wi];
-          const wCx = getWordCenterX(off, w.text);
-          if (fr >= w.endFrame) {
-            tx = wCx;
-            prevWCx = wCx;
-            activeTxt = w.text;
-            wProg = wi / Math.max(1, ln.words.length - 1);
-          } else if (fr >= w.startFrame) {
-            const p = (fr - w.startFrame) / Math.max(1, w.endFrame - w.startFrame);
-            const smoothP = p * p * (3 - 2 * p);
-            if (!w.text.trim().startsWith(", () =>")) {
-              tx = prevWCx + smoothP * (wCx - prevWCx);
-              activeTxt = w.text;
-            }
-            wProg = wi / Math.max(1, ln.words.length - 1);
-            break;
-          } else {
-            break;
-          }
-          off += w.text.length;
-        }
-        return { tx, activeTxt, wProg };
-      };
-
-      const cur = getLineTargetX(line, f);
-      let tgtX = cur.tx;
-      let tgtY = topOffset + lIdx * LINE_HEIGHT;
-      let activeWordText = cur.activeTxt;
-      let wordProgress = cur.wProg;
-      let inTransition = false;
-
-      if (lIdx > 0 && f < line.startFrame + 8) {
-        inTransition = true;
-        const prevLine = LYRIC_LINES[lIdx - 1];
-        const prevLastX = getLineTargetX(prevLine, prevLine.endFrame).tx;
-        const prevY = topOffset + (lIdx - 1) * LINE_HEIGHT;
-        const transStart = prevLine.endFrame - 4;
-        const transEnd = line.startFrame + 8;
-        const tp = (f - transStart) / Math.max(1, transEnd - transStart);
-        const smoothTp = tp * tp * (3 - 2 * tp);
-        const curFirstX = getWordCenterX(0, line.words[0].text);
-        tgtX = prevLastX + smoothTp * (curFirstX - prevLastX);
-        tgtY = prevY + smoothTp * (tgtY - prevY);
-      } else if (lIdx < LYRIC_LINES.length - 1) {
-        const nextLine = LYRIC_LINES[lIdx + 1];
-        const transStart = line.endFrame - 4;
-        const transEnd = nextLine.startFrame + 8;
-        if (f >= transStart && f < transEnd) {
-          inTransition = true;
-          const tp = (f - transStart) / Math.max(1, transEnd - transStart);
-          const smoothTp = tp * tp * (3 - 2 * tp);
-          const nextFirstX = getWordCenterX(0, nextLine.words[0].text);
-          const nextY = topOffset + (lIdx + 1) * LINE_HEIGHT;
-          tgtX = cur.tx + smoothTp * (nextFirstX - cur.tx);
-          tgtY = tgtY + smoothTp * (nextY - tgtY);
-        }
-      }
-
-      const isDrop =
-        f >= SONG_META.dropStartFrame && f <= SONG_META.dropEndFrame;
-      const isOutro = f >= SONG_META.outroStartFrame;
-
-      let tgtZ = activeWordText.includes(SONG_META.highlightWord)
-        ? 4.18
-        : 3.72 + Math.sin(wordProgress * Math.PI * 0.85) * 0.28;
-      if (inTransition) {
-        tgtZ = 3.52;
-      } else if (isOutro) {
-        tgtZ = 3.55;
-      }
-
-      const alphaPos = inTransition ? 0.11 : isDrop ? 0.2 : 0.16;
-      const alphaY = inTransition ? 0.095 : 0.11;
-      const alphaZoom = isDrop ? 0.1 : 0.075;
-      const alphaRot = isDrop ? 0.13 : 0.08;
-
-      const prevX = sx2;
-      sx1 = sx1 + alphaPos * (tgtX - sx1);
-      sx2 = sx2 + alphaPos * (sx1 - sx2);
-
-      sy1 = sy1 + alphaY * (tgtY - sy1);
-      sy2 = sy2 + alphaY * (sy1 - sy2);
-
-      sz1 = sz1 + alphaZoom * (tgtZ - sz1);
-      sz2 = sz2 + alphaZoom * (sz1 - sz2);
-
-      const vx = sx2 - prevX;
-
-      const normX = (sx2 - 420) / 360;
-      const normY = (sy2 - 250) / 180;
-      const targetRy =
-        -normX * 8.5 -
-        Math.max(-9.0, Math.min(9.0, vx * 1.15)) +
-        Math.sin(f * 0.016) * 2.4;
-      const targetRx = -normY * 6.5 + Math.cos(f * 0.013) * 2.2;
-      const targetRz =
-        Math.max(-4.0, Math.min(4.0, vx * 0.45)) +
-        Math.sin(f * 0.011) * 1.6;
-
-      rx1 = rx1 + alphaRot * (targetRx - rx1);
-      rx2 = rx2 + alphaRot * (rx1 - rx2);
-
-      ry1 = ry1 + alphaRot * (targetRy - ry1);
-      ry2 = ry2 + alphaRot * (ry1 - ry2);
-
-      rz1 = rz1 + alphaRot * (targetRz - rz1);
-      rz2 = rz2 + alphaRot * (rz1 - rz2);
-
-      out.push({ zoom: sz2, x: sx2, y: sy2, rx: rx2, ry: ry2, rz: rz2 });
-    }
-
-    return out;
-  }, [durationInFrames]);
+  const camPath = useMemo(
+    () => computeCamPath(durationInFrames),
+    [durationInFrames]
+  );
 
   const {
     zoom,
@@ -341,8 +373,7 @@ export const LyricVideo: React.FC = () => {
       style={{
         backgroundColor: "#030407",
         overflow: "hidden",
-        fontFamily: "\"JetBrains Mono\", \"Fira Code\", \"DejaVu Sans Mono\", \"Ubuntu Mono\", monospace",
-        translate: "0px -32.4px"
+        fontFamily: "\"JetBrains Mono\", \"Fira Code\", \"DejaVu Sans Mono\", \"Ubuntu Mono\", monospace"
       }}
     >
       <Audio src={staticFile(SONG_META.audioFile)} />
