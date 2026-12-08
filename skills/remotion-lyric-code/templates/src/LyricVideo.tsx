@@ -20,7 +20,7 @@ const LINE_HEIGHT = 68;
 const CHAR_WIDTH = 20.47; // DejaVu Sans Mono 34px advance width
 const CODE_LEFT_PAD = 96;
 const EDITOR_WIDTH = 1600;
-const EDITOR_HEIGHT = 820;
+const EDITOR_HEIGHT = 960;
 
 interface LineProgress {
   visibleChars: number;
@@ -259,10 +259,10 @@ export const LyricVideo: React.FC = () => {
         tgtZ = 3.55;
       }
 
-      const alphaPos = inTransition ? 0.085 : isDrop ? 0.13 : 0.095;
-      const alphaY = inTransition ? 0.075 : 0.085;
-      const alphaZoom = isDrop ? 0.08 : 0.055;
-      const alphaRot = isDrop ? 0.11 : 0.055;
+      const alphaPos = inTransition ? 0.11 : isDrop ? 0.2 : 0.16;
+      const alphaY = inTransition ? 0.095 : 0.11;
+      const alphaZoom = isDrop ? 0.1 : 0.075;
+      const alphaRot = isDrop ? 0.13 : 0.08;
 
       const prevX = sx2;
       sx1 = sx1 + alphaPos * (tgtX - sx1);
@@ -329,7 +329,7 @@ export const LyricVideo: React.FC = () => {
 
   const outroFade = interpolate(
     frame,
-    [durationInFrames - 60, durationInFrames],
+    [durationInFrames - 20, durationInFrames],
     [1, 0],
     { extrapolateLeft: "clamp", extrapolateRight: "clamp" }
   );
@@ -341,8 +341,8 @@ export const LyricVideo: React.FC = () => {
       style={{
         backgroundColor: "#030407",
         overflow: "hidden",
-        fontFamily:
-          '"JetBrains Mono", "Fira Code", "DejaVu Sans Mono", "Ubuntu Mono", monospace',
+        fontFamily: "\"JetBrains Mono\", \"Fira Code\", \"DejaVu Sans Mono\", \"Ubuntu Mono\", monospace",
+        translate: "0px -32.4px"
       }}
     >
       <Audio src={staticFile(SONG_META.audioFile)} />
@@ -598,7 +598,9 @@ export const LyricVideo: React.FC = () => {
                           style={{
                             position: "absolute",
                             top: topY + LINE_HEIGHT + 10,
-                            left: CODE_LEFT_PAD + 225,
+                            left:
+                              CODE_LEFT_PAD +
+                              Math.max(0, prog.totalChars - 9) * CHAR_WIDTH,
                             backgroundColor: "rgba(11, 15, 25, 0.96)",
                             border: "1px solid rgba(125, 211, 252, 0.38)",
                             borderRadius: 6,
@@ -680,8 +682,16 @@ export const LyricVideo: React.FC = () => {
       >
         <span>
           {SONG_META.breadcrumb}{" "}
-          <span style={{ color: "rgba(125, 211, 252, 0.78)", fontWeight: 600 }}>
-            TS
+          <span
+            style={{
+              color:
+                SONG_META.langBadge === "PY"
+                  ? "rgba(250, 204, 21, 0.85)"
+                  : "rgba(125, 211, 252, 0.78)",
+              fontWeight: 600,
+            }}
+          >
+            {SONG_META.langBadge}
           </span>{" "}
           <span style={{ color: "rgba(226, 232, 240, 0.78)" }}>
             {SONG_META.fileName}
